@@ -27,6 +27,14 @@ To compile the code: run 'make all' in the directory with the source code. This 
 
 For CRAM files, the reference fasta file (indexed using 'samtools faidx') can be provided with the --ref option to runancestry.py (--cramref option of calculateGLL).
 
+To process multiple bam/cram files in one run, provide a file with the list of bam/cram file paths (one per line) using the --bamlist option and an output folder using the --outdir option:
+
+python runancestry.py --freq hapmap3.8populations.hg19.freqs --bamlist bamfiles.txt --outdir output_folder --path /path/to/executables
+
+The output files for each bam/cram file are written to the output folder and are named using the basename of the file without the .bam/.cram extension (sample1.bam -> output_folder/sample1.GLL, output_folder/sample1.ancestry.input and output_folder/sample1.ancestry.out).
+
+To process multiple bam/cram files in parallel, use the --cores option (e.g. --cores 4 to process four files at a time). In this case, the messages for each bam/cram file are written to a log file in the output folder (output_folder/sample1.log).
+
 python runancestry.py gives all options for the program 
 
 

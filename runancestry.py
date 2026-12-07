@@ -17,6 +17,7 @@ import sys, os, glob, math, time
 from math import log
 from optparse import OptionParser
 from subprocess import call 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 POOLSIZE= 2;
 INCLUDE_STRAND_AMBIG = 0;
 CORES =1;
@@ -68,30 +69,118 @@ def make_ancestry_inputfile_simple(afmatrixfile,GLLfile,outfile):
 	File.close();
 	File1.close();
 
-## function that processes bam file for ancestry calculation
-def ancestry_pipeline_bam(matrixfile,bamfile,outfile,executable_dir_path):
+## function that processes bam/cram file for ancestry calculation
+## GLLinputfile: list of variants for calculateGLL, if it is None the file is created from the allele frequency file (outfile.forGLL)
+## logfile: if it is not None, messages and stderr output of calculateGLL and ANCESTRY are written to this file instead of the terminal (used when multiple bam files are processed in parallel)
+## returns 0 if successful, non-zero value if calculateGLL or ANCESTRY failed
+def ancestry_pipeline_bam(matrixfile,bamfile,outfile,executable_dir_path,GLLinputfile=None,logfile=None):
 
-	print("making input file for getting genotype likelihoods", file=sys.stderr); 
-	output_GLL_inputfile(matrixfile,outfile+'.forGLL');
+	log = sys.stderr; redirect = ""; timecmd = "time ";
+	if logfile != None: 
+		open(logfile,'w').close(); ## empty the log file, then open in append mode since calculateGLL and ANCESTRY also append to it
+		log = open(logfile,'a'); redirect = " 2>> " + logfile; timecmd = "";
 
-	print("calculating genotype likelihoods for bam file",bamfile,"poolsize is: ",POOLSIZE, file=sys.stderr)
+	if GLLinputfile == None: 
+		print("making input file for getting genotype likelihoods", file=log); 
+		GLLinputfile = outfile + '.forGLL';
+		output_GLL_inputfile(matrixfile,GLLinputfile);
+
+	print("calculating genotype likelihoods for bam file",bamfile,"poolsize is: ",POOLSIZE, file=log) 
+	log.flush();
 	cramref = "";
 	if CRAM_REF != "": cramref = " --cramref " + CRAM_REF;
-	if OUTPUT_GLL_ONLY ==1: 
-		retcode = call([ executable_dir_path + "/calculateGLL --allsites 1 -p " + str(POOLSIZE) + " --bam " + bamfile + cramref + " --variants " + outfile +".forGLL" + " --mmq 30 > " + outfile + ".GLL" ],shell=True)
-		if retcode != 0: print("calculateGLL failed for",bamfile,"exit code",retcode, file=sys.stderr); sys.exit(1);
-	else: 
-		retcode = call([ executable_dir_path + "/calculateGLL -p " + str(POOLSIZE) + " --bam " + bamfile + cramref + " --variants " + outfile +".forGLL" + " --mmq 30 > " + outfile + ".GLL" ],shell=True)
-		if retcode != 0: print("calculateGLL failed for",bamfile,"exit code",retcode, file=sys.stderr); sys.exit(1);
-
-		print("making input file for ancestry calculations", file=sys.stderr); 
+	allsites = "";
+	if OUTPUT_GLL_ONLY ==1: allsites = " --allsites 1";
+	retcode = call([ executable_dir_path + "/calculateGLL" + allsites + " -p " + str(POOLSIZE) + " --bam " + bamfile + cramref + " --variants " + GLLinputfile + " --mmq 30 > " + outfile + ".GLL" + redirect ],shell=True)
+	if retcode != 0: print("calculateGLL failed for",bamfile,"exit code",retcode, file=log); 
+	elif OUTPUT_GLL_ONLY ==0:
+		print("making input file for ancestry calculations", file=log); 
 		make_ancestry_inputfile_simple(matrixfile,outfile + ".GLL",outfile + ".ancestry.input");
-		#python runancestry.py ancestry-data/hapmap3.allchroms.shared.matrix.hg19 ancestry-data/DM00231.bwamem.MD.GLL > ancestry-data/DM00231.bwamem.MD.input
-		print("ancestry admixture calculations for",bamfile,"poolsize is ",POOLSIZE, file=sys.stderr);
-		call(["time " + executable_dir_path + "/ANCESTRY -p " + str(POOLSIZE) + " --pr 1 -i " + outfile + ".ancestry.input > " + outfile + '.ancestry.out'],shell=True);
-		#call(["rm -f " + bamfile + ".GLL"],shell=True);
-		#call(["rm -f " + bamfile + ".forGLL"],shell=True);
-		#call(["rm -f " + bamfile + ".ancestry.input"],shell=True);
+		print("ancestry admixture calculations for",bamfile,"poolsize is ",POOLSIZE, file=log);
+		log.flush();
+		retcode = call([timecmd + executable_dir_path + "/ANCESTRY -p " + str(POOLSIZE) + " --pr 1 -i " + outfile + ".ancestry.input > " + outfile + '.ancestry.out' + redirect],shell=True);
+		if retcode != 0: print("ANCESTRY failed for",bamfile,"exit code",retcode, file=log); 
+	if logfile != None: log.close();
+	return retcode;
+
+
+## sample name for a bam/cram file = basename of the file without the .bam/.cram extension
+def bamfile_samplename(bamfile):
+	name = os.path.basename(bamfile);
+	for extension in ['.bam','.cram']:
+		if name.lower().endswith(extension): return name[0:len(name)-len(extension)];
+	return name;
+
+## function that processes a file with a list of bam/cram files (one path per line, empty lines and lines starting with '#' are ignored)
+## output files for each bam/cram file are written to the folder 'outdir' and are named using the basename of the bam/cram file
+## if cores > 1, up to 'cores' bam/cram files are processed in parallel and the messages for each file are written to outdir/basename.log 
+## returns the number of bam/cram files for which the analysis failed
+def ancestry_pipeline_bamlist(matrixfile,bamlistfile,outdir,executable_dir_path,cores=1):
+
+	try: File = open(bamlistfile);
+	except IOError: print("file with list of bam files",bamlistfile,"not found", file=sys.stderr); return 1;
+	bamfiles = [];
+	for line in File:
+		bamfile = line.strip();
+		if bamfile == '' or bamfile[0] == '#': continue;
+		bamfiles.append(bamfile);
+	File.close();
+	if len(bamfiles) ==0: print("no bam/cram files listed in",bamlistfile, file=sys.stderr); return 1;
+
+	## output files are named using the basename, two bam files with the same basename would overwrite each other's output
+	samplenames = {};
+	for bamfile in bamfiles:
+		name = bamfile_samplename(bamfile);
+		if name in samplenames: 
+			print("bam/cram files",samplenames[name],"and",bamfile,"have the same basename",name,", output files would be overwritten", file=sys.stderr); return 1;
+		samplenames[name] = bamfile;
+
+	if not os.path.isdir(outdir): os.makedirs(outdir);
+
+	## the list of variants for calculateGLL is the same for all bam files, create it once 
+	GLLinputfile = os.path.join(outdir,os.path.basename(matrixfile) + '.forGLL');
+	print("making input file for getting genotype likelihoods", file=sys.stderr); 
+	output_GLL_inputfile(matrixfile,GLLinputfile);
+
+	if cores > len(bamfiles): cores = len(bamfiles);
+	failed = []; 
+
+	if cores <= 1: ## one file at a time, messages are printed to the terminal
+		processed = 0;
+		for bamfile in bamfiles:
+			processed +=1;
+			print("\n#### processing file",processed,"of",len(bamfiles),":",bamfile, file=sys.stderr);
+			if not os.path.isfile(bamfile): 
+				print("bam/cram file",bamfile,"not found, skipping", file=sys.stderr); failed.append(bamfile); continue;
+			outfile = os.path.join(outdir,bamfile_samplename(bamfile));
+			if ancestry_pipeline_bam(matrixfile,bamfile,outfile,executable_dir_path,GLLinputfile) != 0: failed.append(bamfile);
+
+	else: 
+		## threads are sufficient since most of the work is done by the calculateGLL and ANCESTRY processes started by each thread
+		def process_bamfile(bamfile):
+			if not os.path.isfile(bamfile): return -1;
+			outfile = os.path.join(outdir,bamfile_samplename(bamfile));
+			return ancestry_pipeline_bam(matrixfile,bamfile,outfile,executable_dir_path,GLLinputfile,outfile + '.log');
+
+		print("processing",len(bamfiles),"bam/cram files using",cores,"cores, messages for each file are written to",os.path.join(outdir,"<basename>.log"), file=sys.stderr);
+		finished = 0;
+		pool = ThreadPoolExecutor(max_workers=cores);
+		jobs = {}; 
+		for bamfile in bamfiles: jobs[pool.submit(process_bamfile,bamfile)] = bamfile;
+		for job in as_completed(jobs):
+			bamfile = jobs[job]; finished +=1;
+			try: retcode = job.result();
+			except Exception as error: retcode = 1; print("error while processing",bamfile,":",error, file=sys.stderr);
+			if retcode == 0: print("finished file",finished,"of",len(bamfiles),":",bamfile, file=sys.stderr);
+			elif retcode == -1: print("finished file",finished,"of",len(bamfiles),":",bamfile,"FAILED, file not found", file=sys.stderr);
+			else: print("finished file",finished,"of",len(bamfiles),":",bamfile,"FAILED, see",os.path.join(outdir,bamfile_samplename(bamfile) + '.log'), file=sys.stderr);
+			if retcode != 0: failed.append(bamfile);
+		pool.shutdown();
+		failed = [bamfile for bamfile in bamfiles if bamfile in failed]; ## same order as in the list
+
+	print("\nprocessed",len(bamfiles),"bam/cram files, successful:",len(bamfiles)-len(failed),"failed:",len(failed),"output files are in",outdir, file=sys.stderr);
+	for bamfile in failed: print("FAILED:",bamfile, file=sys.stderr);
+	return len(failed);
 
 
 
@@ -272,6 +361,8 @@ def ancestry_pipeline_genotypes(matrixfile,genotype_file,outfile,executable_dir_
 parser = OptionParser();
 #parser.add_option("--type",dest="type",type="string",help="type of input file: bam/geno/genotype/VCF/ped",default="");
 parser.add_option("-b","--bam",dest="BAMfile",type="string",help="input bam or cram file name",default="");
+parser.add_option("--bamlist",dest="bamlistfile",type="string",help="file with list of bam or cram files (one path per line), output files for each file are written to the folder specified using --outdir",default="");
+parser.add_option("--outdir",dest="outdir",type="string",help="output folder for --bamlist, output files are named using the basename of each bam/cram file, default = iADMIX_output",default="iADMIX_output");
 parser.add_option("--ref",dest="reffile",type="string",help="reference fasta file (indexed with samtools faidx) for reading cram files, optional if the reference can be found via the cram header or REF_PATH",default="");
 parser.add_option("--geno",dest="genofile",type="string",help="input file name for simple genotype file: rsid AG on each line",default="");
 parser.add_option("--vcf","--VCF",dest="vcffile",type="string",help="input file name for VCF file",default="");
@@ -283,8 +374,8 @@ parser.add_option("--pr","--parsimony",dest="pr",type="int",help="parsimonious a
 parser.add_option("--hwe","--HWE",dest="HWE",type="int",help="HWE deviation estimation 0/1, default = 0",default=0);
 parser.add_option("--strand",dest="include_strand_ambiguous",type="int",help="<0/1> include SNPs that are strand ambiguous (A/T, C/G): default = 0 (not included)",default=0);
 parser.add_option("--path",dest="path",type="string",help="path to directory with executables ANCESTRY and calculateGLL",default=".");
-parser.add_option("-c","--cores",dest="CORES",type="int",help="number of cores for processing in parallel",default=1);
-parser.add_option("-m","--modcore",dest="MOD_CORE",type="int",help="0/1/2/3..../CORES-1",default=0);
+parser.add_option("-c","--cores",dest="CORES",type="int",help="--bamlist: number of bam/cram files to process in parallel. --plink: number of groups the samples are divided into, each run of the program processes the group specified using --modcore. default = 1",default=1);
+parser.add_option("-m","--modcore",dest="MOD_CORE",type="int",help="0/1/2/3..../CORES-1, group of samples to process for --plink input, default = 0",default=0);
 parser.add_option("-w","--windows",dest="WINDOW",type="int",help="0/1",default=0);
 parser.add_option("-g","--gll",dest="GLL_ONLY",type="int",help="0/1",default=0); # only output genotypes likelihoods, no ancestry calculation...
 parser.add_option("--addchr", dest="ADD_chr_names", action="store_true", default = False);
@@ -301,12 +392,13 @@ PARSIMONY = options.pr;
 #file = open(sys.argv[1],'rb'); while True: byte = file.read(1); print ord(byte); sys.exit();
 
 
-if (options.BAMfile == "" and options.genofile == "" and options.pedfile == "") or options.AFfile == "": 
+if (options.BAMfile == "" and options.bamlistfile == "" and options.genofile == "" and options.pedfile == "") or options.AFfile == "": 
 
 	print("\n####program iAdmix for estimation of ancestry using population allele frequencies###\n", file=sys.stderr);
 	print("python runancestry.py --bam sample.bam --geno sample.genotypes --freq allelefrequency_file --out outputfile --poolsize 2", file=sys.stderr); 
 	print("\nExample: python runancestry.py --freq hapmap3.allchroms.shared.matrix --geno HGDP01254.genotypes --out HGDP12054.ancestry", file=sys.stderr);
 	print("Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --bam HGDP01254.sorted.bam --out HGDP12054.ancestry", file=sys.stderr);
+	print("Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --bamlist bamfiles.txt --outdir output_folder", file=sys.stderr);
 	print("Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --plink HGDP01254.genotypes (ped/map) --out HGDP12054.ancestry\n\n", file=sys.stderr);
 	parser.print_help()
 	sys.exit();
@@ -316,7 +408,11 @@ elif options.pedfile != "":
 elif options.BAMfile != "": 
 	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
 	if not os.path.exists(options.path + "/calculateGLL"): print("calculateGLL executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
-	ancestry_pipeline_bam(options.AFfile,options.BAMfile,options.outfile,options.path);
+	if ancestry_pipeline_bam(options.AFfile,options.BAMfile,options.outfile,options.path) != 0: sys.exit(1);
+elif options.bamlistfile != "": 
+	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
+	if not os.path.exists(options.path + "/calculateGLL"): print("calculateGLL executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
+	if ancestry_pipeline_bamlist(options.AFfile,options.bamlistfile,options.outdir,options.path,options.CORES) != 0: sys.exit(1);
 elif options.genofile != "": 
 	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
 	ancestry_pipeline_genotypes(options.AFfile,options.genofile,options.outfile,options.path);
