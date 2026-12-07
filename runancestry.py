@@ -104,6 +104,16 @@ def ancestry_pipeline_bam(matrixfile,bamfile,outfile,executable_dir_path,GLLinpu
 	return retcode;
 
 
+## the reference fasta file (--ref) is required for cram files, returns 0 if the requirement is satisfied for the list of bam/cram files 
+def check_cram_reference(bamfiles):
+	cramfiles = [bamfile for bamfile in bamfiles if bamfile.lower().endswith('.cram')];
+	if len(cramfiles) ==0: return 0;
+	if CRAM_REF == "": 
+		print("ERROR: the reference fasta file is required for cram files, please provide it using the --ref option (cram file:",cramfiles[0] + ")", file=sys.stderr); return 1;
+	if not os.path.isfile(CRAM_REF): 
+		print("ERROR: reference fasta file",CRAM_REF,"specified using the --ref option not found", file=sys.stderr); return 1;
+	return 0;
+
 ## sample name for a bam/cram file = basename of the file without the .bam/.cram extension
 def bamfile_samplename(bamfile):
 	name = os.path.basename(bamfile);
@@ -126,6 +136,7 @@ def ancestry_pipeline_bamlist(matrixfile,bamlistfile,outdir,executable_dir_path,
 		bamfiles.append(bamfile);
 	File.close();
 	if len(bamfiles) ==0: print("no bam/cram files listed in",bamlistfile, file=sys.stderr); return 1;
+	if check_cram_reference(bamfiles) != 0: return 1;
 
 	## output files are named using the basename, two bam files with the same basename would overwrite each other's output
 	samplenames = {};
@@ -363,7 +374,7 @@ parser = OptionParser();
 parser.add_option("-b","--bam",dest="BAMfile",type="string",help="input bam or cram file name",default="");
 parser.add_option("--bamlist",dest="bamlistfile",type="string",help="file with list of bam or cram files (one path per line), output files for each file are written to the folder specified using --outdir",default="");
 parser.add_option("--outdir",dest="outdir",type="string",help="output folder for --bamlist, output files are named using the basename of each bam/cram file, default = iADMIX_output",default="iADMIX_output");
-parser.add_option("--ref",dest="reffile",type="string",help="reference fasta file (indexed with samtools faidx) for reading cram files, optional if the reference can be found via the cram header or REF_PATH",default="");
+parser.add_option("--ref",dest="reffile",type="string",help="reference fasta file (indexed with samtools faidx), required for cram files",default="");
 parser.add_option("--geno",dest="genofile",type="string",help="input file name for simple genotype file: rsid AG on each line",default="");
 parser.add_option("--vcf","--VCF",dest="vcffile",type="string",help="input file name for VCF file",default="");
 parser.add_option("--plink",dest="pedfile",type="string",help="input file name for plink file in ped/map format (provide prefix of ped file name without the .ped)",default="");
@@ -408,6 +419,7 @@ elif options.pedfile != "":
 elif options.BAMfile != "": 
 	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
 	if not os.path.exists(options.path + "/calculateGLL"): print("calculateGLL executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
+	if check_cram_reference([options.BAMfile]) != 0: sys.exit(1);
 	if ancestry_pipeline_bam(options.AFfile,options.BAMfile,options.outfile,options.path) != 0: sys.exit(1);
 elif options.bamlistfile != "": 
 	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 

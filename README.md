@@ -25,7 +25,7 @@ To compile the code: run 'make all' in the directory with the source code. This 
 
 'calculateGLL' uses [htslib](https://github.com/samtools/htslib) to read BAM and CRAM files. By default it is linked to the system htslib (e.g. 'apt install libhts-dev'). To link against a compiled htslib source directory instead, run 'make all HTSLIB=/path/to/htslib'. CRAM version 3.1 files (the default output of samtools 1.22 or later) require htslib 1.16 or later.
 
-For CRAM files, the reference fasta file (indexed using 'samtools faidx') can be provided with the --ref option to runancestry.py (--cramref option of calculateGLL).
+For CRAM files, the reference fasta file (indexed using 'samtools faidx') is required and should be provided with the --ref option to runancestry.py (--cramref option of calculateGLL).
 
 To process multiple bam/cram files in one run, provide a file with the list of bam/cram file paths (one per line) using the --bamlist option and an output folder using the --outdir option:
 
