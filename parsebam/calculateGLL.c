@@ -18,6 +18,11 @@ author: Vikas Bansal
 #include "readfasta.h"
 #include "bamread.h"
 #include <htslib/sam.h>
+#include <htslib/bgzf.h>
+#include <htslib/cram.h>
+#include <htslib/hfile.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "readvariant.h"
 #include "hapfragments.h"
 
@@ -74,6 +79,62 @@ int update_GLLs(FRAGMENT* fragment,VARIANT* varlist)
 		}
 	}
 	return 1;
+}
+
+// progress reporting for BAM/CRAM parsing: a progress bar that is updated in place if stderr is a terminal, 
+// otherwise (stderr redirected to a file) one line is printed at regular intervals
+#define PROGRESS_BAR_WIDTH 30
+#ifndef PROGRESS_INTERVAL_TTY
+#define PROGRESS_INTERVAL_TTY 200000
+#endif
+#ifndef PROGRESS_INTERVAL_LOG
+#define PROGRESS_INTERVAL_LOG 2000000
+#endif
+
+// compressed size of the file in bytes, -1 if it is not a regular local file (stdin, remote file)
+static off_t get_filesize(char* filename)
+{
+	struct stat st;
+	if (stat(filename,&st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) return -1;
+	return st.st_size;
+}
+
+// fraction of the file that has been read based on the offset in the compressed file, -1 if this cannot be determined
+static double get_fraction_read(samFile* fp,off_t filesize)
+{
+	off_t offset = -1; double fraction;
+	if (filesize <= 0) return -1;
+	const htsFormat* format = hts_get_format(fp);
+	if (format->format == bam) offset = bgzf_tell(fp->fp.bgzf) >> 16;
+	else if (format->format == cram) offset = htell(cram_fd_get_fp(fp->fp.cram));
+	if (offset < 0) return -1;
+	fraction = (double)offset/filesize; if (fraction > 1.0) fraction = 1.0;
+	return fraction;
+}
+
+// final = 1 is used for the last update after all reads have been processed
+static void print_progress(samFile* fp,off_t filesize,int reads,int useful_reads,char* chrom,int use_bar,int final)
+{
+	int i=0,filled=0; char bar[PROGRESS_BAR_WIDTH+1];
+	double fraction = (final ==1) ? 1.0 : get_fraction_read(fp,filesize);
+	if (use_bar ==0)
+	{
+		if (final ==1) fprintf(stderr,"processed %d reads, useful fragments %d, finished\n",reads,useful_reads);
+		else fprintf(stderr,"processed %d reads, useful fragments %d\n",reads,useful_reads);
+		return;
+	}
+	// \r moves the cursor to the start of the line, \033[K clears the rest of the previous output
+	if (fraction >= 0)
+	{
+		filled = (int)(fraction*PROGRESS_BAR_WIDTH);
+		for (i=0;i<PROGRESS_BAR_WIDTH;i++) bar[i] = (i < filled) ? '#' : '-'; bar[i] = '\0';
+		fprintf(stderr,"\r[%s] %3d%% reads processed: %d, useful fragments: %d",bar,(int)(fraction*100),reads,useful_reads);
+	}
+	else fprintf(stderr,"\rreads processed: %d, useful fragments: %d",reads,useful_reads);
+	if (final ==0 && chrom != NULL) fprintf(stderr," (%s)",chrom);
+	fprintf(stderr,"\033[K");
+	if (final ==1) fprintf(stderr,"\n");
+	fflush(stderr);
 }
 
 void print_options();
@@ -133,10 +194,13 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 		sam_hdr_destroy(header); sam_close(fp); return -1;
 	}
 	bam1_t *b = bam_init1();
+	int use_bar = isatty(STDERR_FILENO); off_t filesize = get_filesize(bamfile);
+	int progress_interval = (use_bar ==1) ? PROGRESS_INTERVAL_TTY : PROGRESS_INTERVAL_LOG;
 
 	while ((ret = sam_read1(fp, header, b)) >= 0)
 	{
 		fetch_func(b, header,read);
+		reads+=1; if (reads%progress_interval ==0) print_progress(fp,filesize,reads,useful_reads,read->chrom,use_bar,0);
 		if ((read->flag & (BAM_FUNMAP|BAM_FSECONDARY|BAM_FQCFAIL|BAM_FDUP)) || read->mquality < MIN_MQ) 
 		{
 			free_readmemory(read); continue;
@@ -190,7 +254,6 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 			}
 		}
 
-		reads+=1; if (reads%2000000 ==0) fprintf(stderr,"processed %d reads, useful fragments %d\n",reads,useful_reads);
 		prevchrom = chrom; prevtid = read->tid;
 		free_readmemory(read);
 	}
@@ -199,12 +262,15 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 		fprintf(stderr,"final cleanup of fragment list: %d current chrom %s %d \n",fragments,read->chrom,read->position);
 		clean_fragmentlist(flist,&fragments,varlist,-1,read->position,prevchrom);
 	}
-	bam_destroy1(b); sam_hdr_destroy(header); sam_close(fp);
 	if (ret < -1) // -1 is normal end of file
 	{
+		if (use_bar ==1) fprintf(stderr,"\n"); // keep the last progress update on screen
+		bam_destroy1(b); sam_hdr_destroy(header); sam_close(fp);
 		fprintf(stderr,"error reading BAM/CRAM file %s after %d reads (truncated file, or missing reference for CRAM? use --cramref)\n",bamfile,reads); 
 		return -1;
 	}
+	print_progress(fp,filesize,reads,useful_reads,NULL,use_bar,1);
+	bam_destroy1(b); sam_hdr_destroy(header); sam_close(fp);
 	return 0;
 }
 
