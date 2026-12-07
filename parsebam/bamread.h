@@ -7,7 +7,7 @@
 #include<string.h>
 #include<ctype.h>
 #include "readfasta.h"
-#include "sam.h"
+#include <htslib/sam.h>
 
 extern int QVoffset;
 extern int MINQ;
@@ -37,7 +37,7 @@ struct alignedread
 
 };
 
-int fetch_func(const bam1_t *b, void *data,struct alignedread* read);
+int fetch_func(const bam1_t *b, sam_hdr_t *header,struct alignedread* read);
 
 void free_readmemory(struct alignedread* read);
 

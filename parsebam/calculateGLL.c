@@ -17,7 +17,7 @@ author: Vikas Bansal
 #include "hashtable.h"
 #include "readfasta.h"
 #include "bamread.h"
-#include "sam.h"
+#include <htslib/sam.h>
 #include "readvariant.h"
 #include "hapfragments.h"
 
@@ -77,18 +77,19 @@ int update_GLLs(FRAGMENT* fragment,VARIANT* varlist)
 }
 
 void print_options();
-int parse_bamfile_sorted(char* bamfile,HASHTABLE* ht,CHROMVARS* chromvars,VARIANT* varlist,REFLIST* reflist);
+int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* chromvars,VARIANT* varlist,REFLIST* reflist);
 
 void print_options()
 {
-	fprintf(stderr,"\n PROGRAM TO calculate genotype likelihoods for variant sites using reads from coordinate sorted BAM files \n\n");
-	fprintf(stderr,"./calculate_GL [options] --bam reads.sorted.bam --variants variants.file   > output.fragments \n\n");
+	fprintf(stderr,"\n PROGRAM TO calculate genotype likelihoods for variant sites using reads from coordinate sorted BAM/CRAM files \n\n");
+	fprintf(stderr,"./calculateGLL [options] --bam reads.sorted.bam (or reads.cram) --variants variants.file   > output.fragments \n\n");
 	fprintf(stderr,"=============== PROGRAM OPTIONS ======================================== \n\n");
 	fprintf(stderr,"--qvoffset : quality value offset, 33/64 depending on how quality values were encoded, default is 33 \n");
 	fprintf(stderr,"--mbq  : minimum base quality to consider a base, default 13\n");
 	fprintf(stderr,"--mmq : minimum read mapping quality to consider a read, default 20\n");
 	fprintf(stderr,"--variants : variant file with genotypes for a single individual in genotype format\n");
 	fprintf(stderr,"--PEonly 0/1 : do not use single end reads, default is 0 (use all reads)\n");
+	fprintf(stderr,"--cramref : reference fasta file (indexed with samtools faidx) used to decode CRAM files, optional if the reference can be located via the CRAM header or REF_PATH/REF_CACHE\n");
 	//fprintf(stderr,"--indels 0/1 : extract reads spanning INDELS, default is 0, variants need to specified in VCF format to use this option\n");
 	//fprintf(stderr,"--ref : reference sequence file (in fasta format), optional but required for indels, should be indexed using samtools\n");
 	fprintf(stderr,"\n ============================================================================ \n\n");
@@ -100,9 +101,9 @@ void print_options()
 // code to calculate genotype likelihoods for known variant sites using bam file....
 // extract variants overlapping the read and update genotype likelihoods
 
-int parse_bamfile_sorted(char* bamfile,HASHTABLE* ht,CHROMVARS* chromvars,VARIANT* varlist,REFLIST* reflist)
+int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* chromvars,VARIANT* varlist,REFLIST* reflist)
 {
-	fprintf(stderr,"reading sorted bamfile %s \n",bamfile);
+	fprintf(stderr,"reading sorted BAM/CRAM file %s \n",bamfile);
 	int reads=0;
 	struct alignedread* read = (struct alignedread*)malloc(sizeof(struct alignedread));
 	
@@ -114,13 +115,28 @@ int parse_bamfile_sorted(char* bamfile,HASHTABLE* ht,CHROMVARS* chromvars,VARIAN
 	FRAGMENT fragment; fragment.variants =0; fragment.alist = (allele*)malloc(sizeof(allele)*1000);
 	int useful_reads = 0;
 
-	samfile_t *fp;
-	if ((fp = samopen(bamfile, "rb", 0)) == 0) { fprintf(stderr, "Fail to open BAM file %s\n", bamfile); return -1; }
+	// htslib detects the file format (BAM/CRAM/SAM) automatically
+	samFile *fp; sam_hdr_t *header; int ret = 0;
+	if ((fp = sam_open(bamfile, "r")) == NULL) { fprintf(stderr, "Fail to open BAM/CRAM file %s\n", bamfile); return -1; }
+	if (fastafile != NULL && strcmp(fastafile,"None") != 0)
+	{
+		// reference sequence is needed for decoding CRAM files, ignored for BAM
+		if (hts_set_fai_filename(fp,fastafile) != 0) { fprintf(stderr, "Fail to load reference fasta index for %s\n", fastafile); sam_close(fp); return -1; }
+	}
+	if ((header = sam_hdr_read(fp)) == NULL) { fprintf(stderr, "Fail to read header from BAM/CRAM file %s\n", bamfile); sam_close(fp); return -1; }
+	// CRAM 3.1 files are not decoded correctly by old htslib versions (base qualities differ, observed with htslib 1.13)
+	const htsFormat* format = hts_get_format(fp); int hts_major = 0, hts_minor = 0;
+	sscanf(hts_version(),"%d.%d",&hts_major,&hts_minor);
+	if (format->format == cram && (format->version.major > 3 || (format->version.major == 3 && format->version.minor >= 1)) && (hts_major < 1 || (hts_major == 1 && hts_minor < 16)))
+	{
+		fprintf(stderr,"ERROR: %s is a CRAM version %d.%d file but calculateGLL is linked to htslib %s, htslib >= 1.16 is required for such files. Recompile with a newer htslib (make HTSLIB=/path/to/htslib) or convert the file to BAM\n",bamfile,format->version.major,format->version.minor,hts_version());
+		sam_hdr_destroy(header); sam_close(fp); return -1;
+	}
 	bam1_t *b = bam_init1();
 
-	while (samread(fp, b) >= 0)
+	while ((ret = sam_read1(fp, header, b)) >= 0)
 	{
-		fetch_func(b, fp,read);
+		fetch_func(b, header,read);
 		if ((read->flag & (BAM_FUNMAP|BAM_FSECONDARY|BAM_FQCFAIL|BAM_FDUP)) || read->mquality < MIN_MQ) 
 		{
 			free_readmemory(read); continue;
@@ -183,14 +199,20 @@ int parse_bamfile_sorted(char* bamfile,HASHTABLE* ht,CHROMVARS* chromvars,VARIAN
 		fprintf(stderr,"final cleanup of fragment list: %d current chrom %s %d \n",fragments,read->chrom,read->position);
 		clean_fragmentlist(flist,&fragments,varlist,-1,read->position,prevchrom);
 	}
-	bam_destroy1(b);
+	bam_destroy1(b); sam_hdr_destroy(header); sam_close(fp);
+	if (ret < -1) // -1 is normal end of file
+	{
+		fprintf(stderr,"error reading BAM/CRAM file %s after %d reads (truncated file, or missing reference for CRAM? use --cramref)\n",bamfile,reads); 
+		return -1;
+	}
+	return 0;
 }
 
 
 int main (int argc, char** argv)
 {
-	char samfile[1024]; char bamfile[1024]; char variantfile[1024]; char fastafile[1024];
-	strcpy(samfile,"None"); strcpy(bamfile,"None"); strcpy(variantfile,"None"); strcpy(fastafile,"None");
+	char samfile[1024]; char bamfile[1024]; char variantfile[1024]; char fastafile[1024]; char cramref[1024];
+	strcpy(samfile,"None"); strcpy(bamfile,"None"); strcpy(variantfile,"None"); strcpy(fastafile,"None"); strcpy(cramref,"None");
 	GROUPNAME = NULL;
 	int readsorted = 0;
 	char* sampleid = (char*)malloc(1024); sampleid[0] = '-'; sampleid[1] = '\0';
@@ -205,6 +227,7 @@ int main (int argc, char** argv)
 		if (strcmp(argv[i],"--bam") ==0 || strcmp(argv[i],"--bamfile") ==0)        bamfiles++; 
 		else if (strcmp(argv[i],"--variants") ==0)        strcpy(variantfile,argv[i+1]);
 		else if (strcmp(argv[i],"--reffile") ==0 || strcmp(argv[i],"--ref") ==0)        strcpy(fastafile,argv[i+1]);
+		else if (strcmp(argv[i],"--cramref") ==0)        strcpy(cramref,argv[i+1]); // reference fasta for decoding CRAM, not loaded into memory
 		else if (strcmp(argv[i],"--VCF") ==0 || strcmp(argv[i],"--vcf") ==0)    {     strcpy(variantfile,argv[i+1]); VCFformat =1; }
 		else if (strcmp(argv[i],"--sorted") ==0)       readsorted = atoi(argv[i+1]);
 		else if (strcmp(argv[i],"--mbq") ==0)       MINQ = atoi(argv[i+1]);
@@ -289,7 +312,8 @@ int main (int argc, char** argv)
 	{
 		for (i=0;i<bamfiles;i++) 
 		{
-			parse_bamfile_sorted(bamfilelist[i],&ht,chromvars,varlist,reflist);
+			// --ref (loaded into memory for indels) can also be used to decode CRAM files if --cramref is not specified
+			if (parse_bamfile_sorted(bamfilelist[i],strcmp(cramref,"None") != 0 ? cramref : fastafile,&ht,chromvars,varlist,reflist) < 0) return 1;
 		}
 	}
 	if (logfile != NULL) fclose(logfile);

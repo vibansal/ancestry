@@ -11,7 +11,7 @@ typedef struct keyvalue
         char* key; int value; struct keyvalue* next;
 } keyvalue;
 
-keyvalue* keypointer;
+extern keyvalue* keypointer; // defined in hashtable.c
 
 typedef struct HASHTABLE
 {

@@ -1,4 +1,4 @@
-#! /usr/bin/env python2.7
+#! /usr/bin/env python3
 # author Vikas Bansal vibansal@ucsd.edu
 
 ## TODO 
@@ -13,7 +13,7 @@
 ## 10. read plink .bed files binary format for genotypes
 ## 11. option to do ancestry for only specific samples in ped file
 
-import sys, os, glob, string,math, time
+import sys, os, glob, math, time
 from math import log
 from optparse import OptionParser
 from subprocess import call 
@@ -25,6 +25,7 @@ PARSIMONY =1;
 HWE_CHECK = 0;
 OUTPUT_GLL_ONLY = 0;
 ADD_chr_names = False;
+CRAM_REF = ""; ## reference fasta for decoding CRAM files, passed to calculateGLL
 SORT_SNPS = 1; ## sort the 'forGLL' file before running calculateGLL code, added 07/07/2017
 
 ##################################################################################################################################
@@ -36,8 +37,8 @@ def output_GLL_inputfile(afmatrixfile,outfile):
 	for line in File: 
 		if line[0] != '#':
 			snp = line.strip().split(); 
-			if not ADD_chr_names : print >>File1, 'SNP',snp[0].strip('chr'),snp[1],snp[3],snp[4],snp[3] + '/' + snp[4],100; 
-			elif 'chr' in snp[0]: print >>File1, 'SNP',snp[0],snp[1],snp[3],snp[4],snp[3] + '/' + snp[4],100; 
+			if not ADD_chr_names : print('SNP',snp[0].strip('chr'),snp[1],snp[3],snp[4],snp[3] + '/' + snp[4],100, file=File1); 
+			elif 'chr' in snp[0]: print('SNP',snp[0],snp[1],snp[3],snp[4],snp[3] + '/' + snp[4],100, file=File1); 
 	File.close();
 	File1.close();
 	if SORT_SNPS ==1: 
@@ -54,15 +55,15 @@ def make_ancestry_inputfile_simple(afmatrixfile,GLLfile,outfile):
 	for line in File: 
 		snp = line.strip().split(); 
 		if line[0] == '#': 
-			print >>File1, '#GLL',
-			for i in xrange(5,len(snp)): print >>File1, snp[i],
-			print >>File1, '\n',
+			print('#GLL', end=' ', file=File1)
+			for i in range(5,len(snp)): print(snp[i], end=' ', file=File1)
+			print(file=File1)
 		else:
 			try: 
 				ll =  GLLs[(snp[0].strip('chr'),int(snp[1]))]; 
-				print >>File1, ll,
-				for i in xrange(5,len(snp)): print >>File1, snp[i],
-				print >>File1, '\n',
+				print(ll, end=' ', file=File1)
+				for i in range(5,len(snp)): print(snp[i], end=' ', file=File1)
+				print(file=File1)
 			except KeyError: pass; 
 	File.close();
 	File1.close();
@@ -70,20 +71,24 @@ def make_ancestry_inputfile_simple(afmatrixfile,GLLfile,outfile):
 ## function that processes bam file for ancestry calculation
 def ancestry_pipeline_bam(matrixfile,bamfile,outfile,executable_dir_path):
 
-	print >>sys.stderr, "making input file for getting genotype likelihoods"; 
+	print("making input file for getting genotype likelihoods", file=sys.stderr); 
 	output_GLL_inputfile(matrixfile,outfile+'.forGLL');
 
-	print >>sys.stderr, "calculating genotype likelihoods for bam file",bamfile,"poolsize is: ",POOLSIZE 
+	print("calculating genotype likelihoods for bam file",bamfile,"poolsize is: ",POOLSIZE, file=sys.stderr)
+	cramref = "";
+	if CRAM_REF != "": cramref = " --cramref " + CRAM_REF;
 	if OUTPUT_GLL_ONLY ==1: 
-		call([ executable_dir_path + "/calculateGLL --allsites 1 -p " + `POOLSIZE` + " --bam " + bamfile + " --variants " + outfile +".forGLL" + " --mmq 30 > " + outfile + ".GLL" ],shell=True)
+		retcode = call([ executable_dir_path + "/calculateGLL --allsites 1 -p " + str(POOLSIZE) + " --bam " + bamfile + cramref + " --variants " + outfile +".forGLL" + " --mmq 30 > " + outfile + ".GLL" ],shell=True)
+		if retcode != 0: print("calculateGLL failed for",bamfile,"exit code",retcode, file=sys.stderr); sys.exit(1);
 	else: 
-		call([ executable_dir_path + "/calculateGLL -p " + `POOLSIZE` + " --bam " + bamfile + " --variants " + outfile +".forGLL" + " --mmq 30 > " + outfile + ".GLL" ],shell=True)
+		retcode = call([ executable_dir_path + "/calculateGLL -p " + str(POOLSIZE) + " --bam " + bamfile + cramref + " --variants " + outfile +".forGLL" + " --mmq 30 > " + outfile + ".GLL" ],shell=True)
+		if retcode != 0: print("calculateGLL failed for",bamfile,"exit code",retcode, file=sys.stderr); sys.exit(1);
 
-		print >>sys.stderr, "making input file for ancestry calculations"; 
+		print("making input file for ancestry calculations", file=sys.stderr); 
 		make_ancestry_inputfile_simple(matrixfile,outfile + ".GLL",outfile + ".ancestry.input");
 		#python runancestry.py ancestry-data/hapmap3.allchroms.shared.matrix.hg19 ancestry-data/DM00231.bwamem.MD.GLL > ancestry-data/DM00231.bwamem.MD.input
-		print >>sys.stderr, "ancestry admixture calculations for",bamfile,"poolsize is ",POOLSIZE;
-		call(["time " + executable_dir_path + "/ANCESTRY -p " + `POOLSIZE` + " --pr 1 -i " + outfile + ".ancestry.input > " + outfile + '.ancestry.out'],shell=True);
+		print("ancestry admixture calculations for",bamfile,"poolsize is ",POOLSIZE, file=sys.stderr);
+		call(["time " + executable_dir_path + "/ANCESTRY -p " + str(POOLSIZE) + " --pr 1 -i " + outfile + ".ancestry.input > " + outfile + '.ancestry.out'],shell=True);
 		#call(["rm -f " + bamfile + ".GLL"],shell=True);
 		#call(["rm -f " + bamfile + ".forGLL"],shell=True);
 		#call(["rm -f " + bamfile + ".ancestry.input"],shell=True);
@@ -100,7 +105,7 @@ def make_ancestry_inputfile_plink(pedfile,mapfile,afmatrixfile,outfile,executabl
 	gll_low = -4; gll_high = 0; gll_equal = -0.477121;
 
 	## read the allele frequency matrix file into a hashtable once for all samples 
-	print >>sys.stderr, "reading allele frequency file",afmatrixfile;
+	print("reading allele frequency file",afmatrixfile, file=sys.stderr);
 	File = open(afmatrixfile);lines =0; AFtable = {}; headerline = [];
 	for line in File: 
 		snp = line.strip().split(); 
@@ -115,9 +120,9 @@ def make_ancestry_inputfile_plink(pedfile,mapfile,afmatrixfile,outfile,executabl
 	File.close()
 
 	## read the map file once so that we have SNP rsid for each SNP
-	print >>sys.stderr, "reading mapfile",mapfile;
+	print("reading mapfile",mapfile, file=sys.stderr);
 	try: File = open(mapfile,'r'); 
-	except IOError: print >>sys.stderr, "map file",mapfile,"not found"; return -1;
+	except IOError: print("map file",mapfile,"not found", file=sys.stderr); return -1;
 	SNPlist = [];
 	for line in File:  
 		snp = line.strip().split();  
@@ -138,42 +143,42 @@ def make_ancestry_inputfile_plink(pedfile,mapfile,afmatrixfile,outfile,executabl
 
 		# Family ID      Individual ID   FatherID MotherID Sex  phenotype #SIM_1 SIM_1 0 0 1 -9 C C C C A 
 
-		print >>File1, '#GLL',
-		for i in xrange(5,len(headerline)): print >>File1, headerline[i],
-		print >>File1, '\n',
+		print('#GLL', end=' ', file=File1)
+		for i in range(5,len(headerline)): print(headerline[i], end=' ', file=File1)
+		print(file=File1)
 
 		overlapping_markers =0; missing_markers = 0;
-		for i in xrange(6,len(genotypes),2):
-			s = i-6; s /=2; 
+		for i in range(6,len(genotypes),2):
+			s = (i-6)//2; 
 			try: 
 				snp = AFtable[SNPlist[s][0]]; flag = 0;
-				if genotypes[i] == snp[3] and genotypes[i+1] == snp[3]: print >>File1, gll_high,gll_low,gll_low,
-				elif genotypes[i] == snp[4] and genotypes[i+1] == snp[4]: print >>File1, gll_low,gll_low,gll_high,
-				elif genotypes[i] == snp[3] and genotypes[i+1] == snp[4]: print >>File1, gll_low,gll_high,gll_low,
-				elif genotypes[i+1] == snp[3] and genotypes[i] == snp[4]: print >>File1, gll_low,gll_high,gll_low,
-				elif genotypes[i+1] == RC[snp[3]] and genotypes[i] == RC[snp[4]]: print >>File1, gll_low,gll_high,gll_low,
-				elif genotypes[i] == RC[snp[3]] and genotypes[i+1] == RC[snp[4]]: print >>File1, gll_low,gll_high,gll_low,
-				elif genotypes[i] == RC[snp[4]] and genotypes[i+1] == RC[snp[4]]: print >>File1, gll_low,gll_low,gll_high,
-				elif genotypes[i] == RC[snp[3]] and genotypes[i+1] == RC[snp[3]]: print >>File1, gll_high,gll_low,gll_low,
+				if genotypes[i] == snp[3] and genotypes[i+1] == snp[3]: print(gll_high,gll_low,gll_low, end=' ', file=File1)
+				elif genotypes[i] == snp[4] and genotypes[i+1] == snp[4]: print(gll_low,gll_low,gll_high, end=' ', file=File1)
+				elif genotypes[i] == snp[3] and genotypes[i+1] == snp[4]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif genotypes[i+1] == snp[3] and genotypes[i] == snp[4]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif genotypes[i+1] == RC[snp[3]] and genotypes[i] == RC[snp[4]]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif genotypes[i] == RC[snp[3]] and genotypes[i+1] == RC[snp[4]]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif genotypes[i] == RC[snp[4]] and genotypes[i+1] == RC[snp[4]]: print(gll_low,gll_low,gll_high, end=' ', file=File1)
+				elif genotypes[i] == RC[snp[3]] and genotypes[i+1] == RC[snp[3]]: print(gll_high,gll_low,gll_low, end=' ', file=File1)
 				else: 
 					flag = 1; missing_markers +=1;
 					#print i,'missing',snp,SNPlist[s],genotypes[i],genotypes[i+1]
 				if flag ==0: 
-					for j in xrange(5,len(snp)): print >>File1, snp[j],
-					print >>File1, '\n',
+					for j in range(5,len(snp)): print(snp[j], end=' ', file=File1)
+					print(file=File1)
 					overlapping_markers +=1;
 			except KeyError: 
-				#print >>sys.stderr, 'variant not found',SNPlist[s][0];
+				#print('variant not found',SNPlist[s][0], file=sys.stderr);
 				pass; 
 			
 		File1.close();
-		print >>sys.stderr, "\n\nancestry admixture calculations for individual:",samples+1,sampleid,'using',overlapping_markers,'markers';
-		#print >>sys.stderr, "missing",missing_markers,len(genotypes)/2;
+		print("\n\nancestry admixture calculations for individual:",samples+1,sampleid,'using',overlapping_markers,'markers', file=sys.stderr);
+		#print("missing",missing_markers,len(genotypes)/2, file=sys.stderr);
 
-		if WINDOW ==0: call(["" + executable_dir_path + "/ANCESTRY -p 2 --pr " + `PARSIMONY` + " --HWE " + `HWE_CHECK` + " -i " + outfilename +  " > " + outfilename + ".ancestry"],shell=True);
+		if WINDOW ==0: call(["" + executable_dir_path + "/ANCESTRY -p 2 --pr " + str(PARSIMONY) + " --HWE " + str(HWE_CHECK) + " -i " + outfilename +  " > " + outfilename + ".ancestry"],shell=True);
 		else: 
-			print >>sys.stderr, "calling BFGS method in windows";
-			call(["time " + executable_dir_path + "/ANCESTRY.1 -p 2 --pr " + `PARSIMONY` + " -i " + outfilename  + " > " + outfilename + ".ancestry"],shell=True);
+			print("calling BFGS method in windows", file=sys.stderr);
+			call(["time " + executable_dir_path + "/ANCESTRY.1 -p 2 --pr " + str(PARSIMONY) + " -i " + outfilename  + " > " + outfilename + ".ancestry"],shell=True);
 		#call(["rm -f " + outfilename],shell=True);
 		#call(["rm -f " + outfilename +  " " + outfilename + ".ancestry"],shell=True);
 		samples +=1;
@@ -212,9 +217,9 @@ def make_ancestry_inputfile_rsid(afmatrixfile,GLLfile,outfile):
 	for line in File: 
 		snp = line.strip().split(); 
 		if line[0] == '#' or lines ==0: 
-			print >>File1, '#GLL',
-			for i in xrange(5,len(snp)): print >>File1, snp[i],
-			print >>File1, '\n',
+			print('#GLL', end=' ', file=File1)
+			for i in range(5,len(snp)): print(snp[i], end=' ', file=File1)
+			print(file=File1)
 		## ignore A/T and C/G snps that are strand ambiguous 
 		elif INCLUDE_STRAND_AMBIG ==0 and snp[3] == 'A' and snp[4] == 'T': continue; 
 		elif INCLUDE_STRAND_AMBIG ==0 and snp[3] == 'T' and snp[4] == 'A': continue; 
@@ -223,36 +228,36 @@ def make_ancestry_inputfile_rsid(afmatrixfile,GLLfile,outfile):
 		elif snp[3] in RC and snp[4] in RC: ## the two alleles are [ACTG], ignore indel D/I alleles 
 			try: 
 				GENOTYPE = GLLs[snp[2]];  flag =0;
-				if GENOTYPE[0] == snp[3] and GENOTYPE[1] == snp[3]: print >>File1, gll_high,gll_low,gll_low,
-				elif GENOTYPE[0] == snp[4] and GENOTYPE[1] == snp[4]: print >>File1, gll_low,gll_low,gll_high,
-				elif GENOTYPE[0] == snp[3] and GENOTYPE[1] == snp[4]: print >>File1, gll_low,gll_high,gll_low,
-				elif GENOTYPE[1] == snp[3] and GENOTYPE[0] == snp[4]: print >>File1, gll_low,gll_high,gll_low,
-				elif GENOTYPE[1] == RC[snp[3]] and GENOTYPE[0] == RC[snp[4]]: print >>File1, gll_low,gll_high,gll_low,
-				elif GENOTYPE[0] == RC[snp[3]] and GENOTYPE[1] == RC[snp[4]]: print >>File1, gll_low,gll_high,gll_low,
-				elif GENOTYPE[0] == RC[snp[4]] and GENOTYPE[1] == RC[snp[4]]: print >>File1, gll_low,gll_low,gll_high,
-				elif GENOTYPE[0] == RC[snp[3]] and GENOTYPE[1] == RC[snp[3]]: print >>File1, gll_high,gll_low,gll_low,
+				if GENOTYPE[0] == snp[3] and GENOTYPE[1] == snp[3]: print(gll_high,gll_low,gll_low, end=' ', file=File1)
+				elif GENOTYPE[0] == snp[4] and GENOTYPE[1] == snp[4]: print(gll_low,gll_low,gll_high, end=' ', file=File1)
+				elif GENOTYPE[0] == snp[3] and GENOTYPE[1] == snp[4]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif GENOTYPE[1] == snp[3] and GENOTYPE[0] == snp[4]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif GENOTYPE[1] == RC[snp[3]] and GENOTYPE[0] == RC[snp[4]]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif GENOTYPE[0] == RC[snp[3]] and GENOTYPE[1] == RC[snp[4]]: print(gll_low,gll_high,gll_low, end=' ', file=File1)
+				elif GENOTYPE[0] == RC[snp[4]] and GENOTYPE[1] == RC[snp[4]]: print(gll_low,gll_low,gll_high, end=' ', file=File1)
+				elif GENOTYPE[0] == RC[snp[3]] and GENOTYPE[1] == RC[snp[3]]: print(gll_high,gll_low,gll_low, end=' ', file=File1)
 				else: 
-					#print >>File1, gll_equal,gll_equal,gll_equal,
-					#print >>sys.stderr, GENOTYPE,snp;
+					#print(gll_equal,gll_equal,gll_equal, end=' ', file=File1)
+					#print(GENOTYPE,snp, file=sys.stderr);
 					flag = 1;
 				if flag ==0: 
-					for i in xrange(5,len(snp)): print >>File1, snp[i],
-					print >>File1, '\n',
+					for i in range(5,len(snp)): print(snp[i], end=' ', file=File1)
+					print(file=File1)
 					valid_snps +=1;
-					#print >>sys.stderr, snp[2];
+					#print(snp[2], file=sys.stderr);
 			except KeyError: pass; 
 		lines +=1;
-	print >>sys.stderr, "ancestry genotype file has",valid_snps,"markers";
+	print("ancestry genotype file has",valid_snps,"markers", file=sys.stderr);
 	File.close();
 	File1.close();
 
 def ancestry_pipeline_genotypes(matrixfile,genotype_file,outfile,executable_dir_path):
-	print >>sys.stderr, "making input file for ancestry calculations"; 
+	print("making input file for ancestry calculations", file=sys.stderr); 
 	make_ancestry_inputfile_rsid(matrixfile,genotype_file,genotype_file + ".ancestry.input");
-	print >>sys.stderr, "ancestry admixture calculations",genotype_file
+	print("ancestry admixture calculations",genotype_file, file=sys.stderr)
 	if WINDOW ==0: call(["time " + executable_dir_path + "/ANCESTRY --LRT 7.68 -p 2 --pr 1 -i " + genotype_file + ".ancestry.input > " + outfile],shell=True);
 	else: 
-		print >>sys.stderr, "calling BFGS method in windows";
+		print("calling BFGS method in windows", file=sys.stderr);
 		call(["time " + executable_dir_path + "/ANCESTRY.1 -p 2 --pr 1 -i " + genotype_file + ".ancestry.input > " + outfile],shell=True);
 	#call(["time " + executable_dir_path + "/ANCESTRY -p 2 --pr 1 -i " + genotype_file + ".ancestry.input > " + outfile],shell=True);
 	#call(["time ./ANCESTRY --ea 1 -p 2 --pr 1 -i " + bamfile + ".ancestry.input > " + outfile],shell=True);
@@ -261,11 +266,13 @@ def ancestry_pipeline_genotypes(matrixfile,genotype_file,outfile,executable_dir_
 
 ###########################################################################################################################
 
+#print(sys.version); sys.exit()
 
 
 parser = OptionParser();
 #parser.add_option("--type",dest="type",type="string",help="type of input file: bam/geno/genotype/VCF/ped",default="");
-parser.add_option("-b","--bam",dest="BAMfile",type="string",help="input bam file name",default="");
+parser.add_option("-b","--bam",dest="BAMfile",type="string",help="input bam or cram file name",default="");
+parser.add_option("--ref",dest="reffile",type="string",help="reference fasta file (indexed with samtools faidx) for reading cram files, optional if the reference can be found via the cram header or REF_PATH",default="");
 parser.add_option("--geno",dest="genofile",type="string",help="input file name for simple genotype file: rsid AG on each line",default="");
 parser.add_option("--vcf","--VCF",dest="vcffile",type="string",help="input file name for VCF file",default="");
 parser.add_option("--plink",dest="pedfile",type="string",help="input file name for plink file in ped/map format (provide prefix of ped file name without the .ped)",default="");
@@ -281,9 +288,13 @@ parser.add_option("-m","--modcore",dest="MOD_CORE",type="int",help="0/1/2/3..../
 parser.add_option("-w","--windows",dest="WINDOW",type="int",help="0/1",default=0);
 parser.add_option("-g","--gll",dest="GLL_ONLY",type="int",help="0/1",default=0); # only output genotypes likelihoods, no ancestry calculation...
 parser.add_option("--addchr", dest="ADD_chr_names", action="store_true", default = False);
+
+
+
 (options,args) = parser.parse_args(); POOLSIZE = options.POOLSIZE;  CORES = options.CORES; HWE_CHECK = options.HWE; OUTPUT_GLL_ONLY = options.GLL_ONLY;
 WINDOW = options.WINDOW;
 ADD_chr_names = options.ADD_chr_names;
+CRAM_REF = options.reffile;
 INCLUDE_STRAND_AMBIG = options.include_strand_ambiguous
 PARSIMONY = options.pr; 
 
@@ -292,22 +303,22 @@ PARSIMONY = options.pr;
 
 if (options.BAMfile == "" and options.genofile == "" and options.pedfile == "") or options.AFfile == "": 
 
-	print >>sys.stderr,"\n####program iAdmix for estimation of ancestry using population allele frequencies###\n";
-	print >>sys.stderr, "python runancestry.py --bam sample.bam --geno sample.genotypes --freq allelefrequency_file --out outputfile --poolsize 2"; 
-	print >>sys.stderr, "\nExample: python runancestry.py --freq hapmap3.allchroms.shared.matrix --geno HGDP01254.genotypes --out HGDP12054.ancestry";
-	print >>sys.stderr, "Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --bam HGDP01254.sorted.bam --out HGDP12054.ancestry";
-	print >>sys.stderr, "Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --plink HGDP01254.genotypes (ped/map) --out HGDP12054.ancestry\n\n";
+	print("\n####program iAdmix for estimation of ancestry using population allele frequencies###\n", file=sys.stderr);
+	print("python runancestry.py --bam sample.bam --geno sample.genotypes --freq allelefrequency_file --out outputfile --poolsize 2", file=sys.stderr); 
+	print("\nExample: python runancestry.py --freq hapmap3.allchroms.shared.matrix --geno HGDP01254.genotypes --out HGDP12054.ancestry", file=sys.stderr);
+	print("Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --bam HGDP01254.sorted.bam --out HGDP12054.ancestry", file=sys.stderr);
+	print("Example: python runancestry.py --freq hapmap3.allchroms.shared.matrix --plink HGDP01254.genotypes (ped/map) --out HGDP12054.ancestry\n\n", file=sys.stderr);
 	parser.print_help()
 	sys.exit();
 elif options.pedfile != "": 
 	make_ancestry_inputfile_plink(options.pedfile+'.ped',options.pedfile+'.map',options.AFfile,options.outfile,options.path,options.MOD_CORE);
 	
 elif options.BAMfile != "": 
-	if not os.path.exists(options.path + "/ANCESTRY"): print >>sys.stderr, "ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n"; sys.exit(); 
-	if not os.path.exists(options.path + "/calculateGLL"): print >>sys.stderr, "calculateGLL executable does not exist, please specify correct path with the executable using --path option\n"; sys.exit(); 
+	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
+	if not os.path.exists(options.path + "/calculateGLL"): print("calculateGLL executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
 	ancestry_pipeline_bam(options.AFfile,options.BAMfile,options.outfile,options.path);
 elif options.genofile != "": 
-	if not os.path.exists(options.path + "/ANCESTRY"): print >>sys.stderr, "ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n"; sys.exit(); 
+	if not os.path.exists(options.path + "/ANCESTRY"): print("ANCESTRY executable does not exist, please specify correct path with the executable using --path option\n", file=sys.stderr); sys.exit(); 
 	ancestry_pipeline_genotypes(options.AFfile,options.genofile,options.outfile,options.path);
 
 

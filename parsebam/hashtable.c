@@ -1,5 +1,7 @@
 #include "hashtable.h"
 
+keyvalue* keypointer;
+
 // this is a basic hashtable that was designed for mapping chromosomes to integers (chrx - 0) 
 //  used in extract_hairs for haplotype assembly as well as indel realignment 
 
@@ -33,7 +35,8 @@ int insert_keyvalue(HASHTABLE* ht, char* key,int slen,int value)
 
 int getindex(HASHTABLE* ht,char* chrom)
 {
-        int hash = hashstring(chrom,ht->htsize); keypointer = ht->blist[hash];
+        int hash = hashstring(chrom,ht->htsize); 
+	keypointer = ht->blist[hash];
 	while (keypointer != NULL)
 	{
 		if (strcmp(keypointer->key,chrom) ==0) return keypointer->value;
