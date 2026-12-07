@@ -226,11 +226,12 @@ int compare_read_INDEL(struct alignedread* read,VARIANT* varlist,int ss,int star
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// this function needs some additional checks july 18 2012
-// find the variants that are covered by the read and determine the alleles at each of those variants
-int extract_variants_read(struct alignedread* read,HASHTABLE* ht,CHROMVARS* chromvars,VARIANT* varlist,int paired,FRAGMENT* fragment,int chrom,REFLIST* reflist)
+// count the variants that overlap the interval [start,end] on chromosome 'chrom', firstvar is set to the index of the first such variant 
+// this only requires the position and span of the read, it is also used to discard reads that do not overlap any variant before the read is converted to the alignedread structure
+int count_variants_interval(int start,int end,CHROMVARS* chromvars,VARIANT* varlist,int chrom,int* firstvar)
 {
-	int start = read->position; int end = start + read->span; int ss=0,firstvar=0,lastvar=0,j=0,ov=0,i=0;
+	int ss=0,j=0,ov=0;
+	*firstvar = 0;
 	j = (int)(start/BSIZE); 
 	if (j >= chromvars[chrom].blocks) return 0; // another BUG april29 2011 found here 
 	ss = chromvars[chrom].intervalmap[j]; 
@@ -241,17 +242,30 @@ int extract_variants_read(struct alignedread* read,HASHTABLE* ht,CHROMVARS* chro
 
 	if (varlist[ss].position <= end)
 	{
-		while(varlist[ss].position < start && ss < VARIANTS && ss <= chromvars[chrom].last) ss++; firstvar = ss;
-		while (varlist[ss].position <= end && ss < VARIANTS && ss <= chromvars[chrom].last)
+		while (ss < VARIANTS && ss <= chromvars[chrom].last && varlist[ss].position < start) ss++; 
+		*firstvar = ss;
+		while (ss < VARIANTS && ss <= chromvars[chrom].last && varlist[ss].position <= end)
 		{
-			//printf("variant %s %d %c %c \n",varlist[ss].chrom,varlist[ss].position,varlist[ss].allele1,varlist[ss].allele2);
 			ov++; ss++;
 		}
-		lastvar = ss;
 	}
-		//fprintf(stderr,"chrom %d variants %d ss %d first %d-%d span %d-%d\n",chrom,VARIANTS,ss,chromvars[chrom].first,chromvars[chrom].last,start,end);
-		//fprintf(stderr,"ov %d %d\n",ov,firstvar);
+	return ov;
+}
+
+// a read is only useful if it overlaps a minimum number of variants (1 if single reads are used) 
+int enough_variants(int ov,int paired)
+{
 	if ((paired ==0 && ov < 2 && SINGLEREADS ==0) || (paired ==0 && ov < 1 && SINGLEREADS ==1) || (paired ==1 && ov < 1)) return 0;
+	return 1;
+}
+
+// this function needs some additional checks july 18 2012
+// find the variants that are covered by the read and determine the alleles at each of those variants
+int extract_variants_read(struct alignedread* read,HASHTABLE* ht,CHROMVARS* chromvars,VARIANT* varlist,int paired,FRAGMENT* fragment,int chrom,REFLIST* reflist)
+{
+	int start = read->position; int end = start + read->span; int ss=0,firstvar=0,ov=0,i=0;
+	ov = count_variants_interval(start,end,chromvars,varlist,chrom,&firstvar);
+	if (enough_variants(ov,paired) ==0) return 0;
 	ss = firstvar; // use variable firstvar to store first variant that overlaps this read
 
 	int l1=0,l2=0; // l1 is advance on read, l2 is advance on reference genome

@@ -150,7 +150,7 @@ void print_options()
 	fprintf(stderr,"--mmq : minimum read mapping quality to consider a read, default 20\n");
 	fprintf(stderr,"--variants : variant file with genotypes for a single individual in genotype format\n");
 	fprintf(stderr,"--PEonly 0/1 : do not use single end reads, default is 0 (use all reads)\n");
-	fprintf(stderr,"--cramref : reference fasta file (indexed with samtools faidx) used to decode CRAM files, optional if the reference can be located via the CRAM header or REF_PATH/REF_CACHE\n");
+	fprintf(stderr,"--cramref : reference fasta file (indexed with samtools faidx) required for CRAM files (--ref can also be used)\n");
 	//fprintf(stderr,"--indels 0/1 : extract reads spanning INDELS, default is 0, variants need to specified in VCF format to use this option\n");
 	//fprintf(stderr,"--ref : reference sequence file (in fasta format), optional but required for indels, should be indexed using samtools\n");
 	fprintf(stderr,"\n ============================================================================ \n\n");
@@ -169,8 +169,9 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 	struct alignedread* read = (struct alignedread*)malloc(sizeof(struct alignedread));
 	
 	int i=0; int sl=0; int chrom=0;
-	int v1,v2; int absIS;
+	int v1,v2;
 	int prevchrom=-1; int prevtid = -1;
+	int tid = -1; char* chromname = NULL; int readstart = 0, readend = 0;
 
 	FRAGMENT* flist = (FRAGMENT*)malloc(sizeof(FRAGMENT)*MAXFRAG); int fragments =0; int prevfragments =0;
 	FRAGMENT fragment; fragment.variants =0; fragment.alist = (allele*)malloc(sizeof(allele)*1000);
@@ -179,6 +180,11 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 	// htslib detects the file format (BAM/CRAM/SAM) automatically
 	samFile *fp; sam_hdr_t *header; int ret = 0;
 	if ((fp = sam_open(bamfile, "r")) == NULL) { fprintf(stderr, "Fail to open BAM/CRAM file %s\n", bamfile); return -1; }
+	if (hts_get_format(fp)->format == cram && (fastafile == NULL || strcmp(fastafile,"None") == 0))
+	{
+		fprintf(stderr,"ERROR: %s is a CRAM file, the reference fasta file is required for CRAM files, please provide it using the --cramref option\n",bamfile); 
+		sam_close(fp); return -1;
+	}
 	if (fastafile != NULL && strcmp(fastafile,"None") != 0)
 	{
 		// reference sequence is needed for decoding CRAM files, ignored for BAM
@@ -199,34 +205,40 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 
 	while ((ret = sam_read1(fp, header, b)) >= 0)
 	{
-		fetch_func(b, header,read);
-		reads+=1; if (reads%progress_interval ==0) print_progress(fp,filesize,reads,useful_reads,read->chrom,use_bar,0);
-		if ((read->flag & (BAM_FUNMAP|BAM_FSECONDARY|BAM_FQCFAIL|BAM_FDUP)) || read->mquality < MIN_MQ) 
+		// most reads are filtered out or do not overlap any variant, the checks below only use the fixed fields of the BAM record (flag, mapping quality, position, cigar)
+		// the read is converted to the alignedread structure (sequence, quality values, read name are copied) only if it overlaps a variant
+		tid = b->core.tid; chromname = (tid >= 0) ? (char*)sam_hdr_tid2name(header,tid) : NULL;
+		reads+=1; if (reads%progress_interval ==0) print_progress(fp,filesize,reads,useful_reads,chromname,use_bar,0);
+		if ((b->core.flag & (BAM_FUNMAP|BAM_FSECONDARY|BAM_FQCFAIL|BAM_FDUP)) || b->core.qual < MIN_MQ || chromname == NULL) continue;
+
+		// find the chromosome in reflist that matches chromname if the previous chromosome is different from current chromosome
+		if (tid != prevtid)
 		{
-			free_readmemory(read); continue;
-		}
-		// find the chromosome in reflist that matches read->chrom if the previous chromosome is different from current chromosome
-		if (read->tid != prevtid)
-		{
-			chrom = getindex(ht,read->chrom); // doing this for every read, can replace this by string comparison ..april 4 2012
-			i = read->tid;
+			chrom = getindex(ht,chromname); 
+			i = tid;
 			if (reflist->ns > 0)
 			{
 				reflist->current = i;
-				if (i >= reflist->ns || i < 0 || strcmp(reflist->names[i],read->chrom) !=0)
+				if (i >= reflist->ns || i < 0 || strcmp(reflist->names[i],chromname) !=0)
 				{
 					reflist->current = -1;
 					for (i=0;i<reflist->ns;i++)
 					{
-						if (strcmp(reflist->names[i],read->chrom) ==0) { reflist->current = i; break; }
+						if (strcmp(reflist->names[i],chromname) ==0) { reflist->current = i; break; }
 					}
-					if (reflist->current < 0) fprintf(stderr,"no match for chromosome name %s in reflist \n",read->chrom);
+					if (reflist->current < 0) fprintf(stderr,"no match for chromosome name %s in reflist \n",chromname);
 				}
 			}
 		}
 		else chrom = prevchrom;
+		prevchrom = chrom; prevtid = tid;
 
-		absIS = (read->IS < 0) ? -1*read->IS: read->IS; 
+		// chromosome has no variants or read does not overlap enough variants, same interval is used in extract_variants_read: start = position, end = position + span on reference
+		if (chrom < 0) continue;
+		readstart = b->core.pos+1; readend = readstart + bam_cigar2rlen(b->core.n_cigar,bam_get_cigar(b));
+		if (enough_variants(count_variants_interval(readstart,readend,chromvars,varlist,chrom,&v1),0) ==0) continue;
+
+		fetch_func(b, header,read);
 		// add check to see if the mate and its read are on same chromosome, bug for contigs, july 16 2012
 		if (((read->flag & 4) ==0)) // single read
 		{
@@ -254,7 +266,6 @@ int parse_bamfile_sorted(char* bamfile,char* fastafile,HASHTABLE* ht,CHROMVARS* 
 			}
 		}
 
-		prevchrom = chrom; prevtid = read->tid;
 		free_readmemory(read);
 	}
 	if (fragments > 0) 
